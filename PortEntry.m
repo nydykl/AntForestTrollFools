@@ -1533,9 +1533,13 @@ static void installEarnEnergyCollector(id controller) {
     UISwitch *reviveSwitch = [[UISwitch alloc] init]; reviveSwitch.on = AntForestManager.sharedInstance.enableAutoRevive; reviveSwitch.translatesAutoresizingMaskIntoConstraints = NO; [reviveSwitch addTarget:self action:@selector(toggleAutoRevive:) forControlEvents:UIControlEventValueChanged]; [revive addSubview:reviveSwitch];
     UIButton *earn = [self settingsButtonWithTitle:@"赚能量（打地鼠玩法）" detail:@"手动进入活动后自动点击好友头像" icon:@"hand.tap.fill" action:nil];
     UISwitch *earnSwitch = [[UISwitch alloc] init]; earnSwitch.on = AntForestManager.sharedInstance.enableAutoEarn; earnSwitch.translatesAutoresizingMaskIntoConstraints = NO; [earnSwitch addTarget:self action:@selector(toggleAutoEarn:) forControlEvents:UIControlEventValueChanged]; [earn addSubview:earnSwitch];
-    UIButton *ocean = [self settingsButtonWithTitle:@"神奇海洋（清理与拼图）" detail:@"自动清理海域与收集拼图" icon:@"sparkles" action:nil];
+    AntForestManager *riskManager = AntForestManager.sharedInstance;
+    BOOL riskGuarded = [riskManager isRiskGuarded];
+    NSString *oceanDetail = riskGuarded ? [NSString stringWithFormat:@"已暂停 · %@", [riskManager riskGuardStatusText]] : @"自动清理海域与收集拼图（默认关闭，易触发风控）";
+    UIButton *ocean = [self settingsButtonWithTitle:@"神奇海洋（清理与拼图）" detail:oceanDetail icon:@"sparkles" action:nil];
     UISwitch *oceanSwitch = [[UISwitch alloc] init]; oceanSwitch.on = AntForestManager.sharedInstance.enableCleanOcean; oceanSwitch.translatesAutoresizingMaskIntoConstraints = NO; [oceanSwitch addTarget:self action:@selector(toggleCleanOcean:) forControlEvents:UIControlEventValueChanged]; [ocean addSubview:oceanSwitch];
-    UIButton *oceanTasks = [self settingsButtonWithTitle:@"神奇海洋（自动任务）" detail:@"自动完成海洋日常任务与拼图领奖" icon:@"sparkles.rectangle.stack.fill" action:nil];
+    NSString *oceanTaskDetail = riskGuarded ? [NSString stringWithFormat:@"已暂停 · %@", [riskManager riskGuardStatusText]] : @"自动完成海洋日常任务与拼图领奖（默认关闭，易触发风控）";
+    UIButton *oceanTasks = [self settingsButtonWithTitle:@"神奇海洋（自动任务）" detail:oceanTaskDetail icon:@"sparkles.rectangle.stack.fill" action:nil];
     UISwitch *oceanTasksSwitch = [[UISwitch alloc] init]; oceanTasksSwitch.on = AntForestManager.sharedInstance.enableAutoOceanTasks; oceanTasksSwitch.translatesAutoresizingMaskIntoConstraints = NO; [oceanTasksSwitch addTarget:self action:@selector(toggleAutoOceanTasks:) forControlEvents:UIControlEventValueChanged]; [oceanTasks addSubview:oceanTasksSwitch];
     NSString *currentRewardStartTime = AntForestManager.sharedInstance.rewardTaskStartTime ?: @"07:00";
     NSString *rewardDetail = [NSString stringWithFormat:@"每日 %@ 开启任务（点击修改时刻）；自动浏览任务与奖励领取。", currentRewardStartTime];
@@ -1655,8 +1659,36 @@ static void installEarnEnergyCollector(id controller) {
 }
 - (void)toggleAutoRevive:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoRevive = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoRevive"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"复活能量 · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)toggleAutoEarn:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoEarn = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoEarn"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"打地鼠 · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
-- (void)toggleCleanOcean:(UISwitch *)sender { AntForestManager.sharedInstance.enableCleanOcean = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableCleanOcean"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"神奇海洋 · 自动清理已%@", sender.on ? @"开启" : @"关闭"]]; }
-- (void)toggleAutoOceanTasks:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoOceanTasks = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoOceanTasks"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"神奇海洋 · 自动任务已%@", sender.on ? @"开启" : @"关闭"]]; }
+- (void)toggleCleanOcean:(UISwitch *)sender {
+    AntForestManager *manager = AntForestManager.sharedInstance;
+    if (sender.on && [manager isRiskGuarded]) {
+        sender.on = NO;
+        [self showRiskGuardAlertForFeature:@"神奇海洋 · 自动清理"];
+        return;
+    }
+    manager.enableCleanOcean = sender.on;
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableCleanOcean"];
+    [manager recordStage:[NSString stringWithFormat:@"神奇海洋 · 自动清理已%@", sender.on ? @"开启" : @"关闭"]];
+}
+- (void)toggleAutoOceanTasks:(UISwitch *)sender {
+    AntForestManager *manager = AntForestManager.sharedInstance;
+    if (sender.on && [manager isRiskGuarded]) {
+        sender.on = NO;
+        [self showRiskGuardAlertForFeature:@"神奇海洋 · 自动任务"];
+        return;
+    }
+    manager.enableAutoOceanTasks = sender.on;
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoOceanTasks"];
+    [manager recordStage:[NSString stringWithFormat:@"神奇海洋 · 自动任务已%@", sender.on ? @"开启" : @"关闭"]];
+}
+- (void)showRiskGuardAlertForFeature:(NSString *)feature {
+    AntForestManager *manager = AntForestManager.sharedInstance;
+    NSString *msg = [NSString stringWithFormat:@"当前处于风控保护冷却期（%@）。\n\n继续发送静默请求会让支付宝把临时拦截升级为更长时间的账号限制，冷却结束前该系统项无法开启。冷却结束后再手动开启即可。", [manager riskGuardStatusText]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂时无法开启" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+    [manager recordStage:[NSString stringWithFormat:@"🛡️ 风控保护 · 已阻止手动开启「%@」", feature]];
+}
 - (void)toggleAutoRewardTasks:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoRewardTasks = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoRewardTasks"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"领奖励与森林寻宝 · 自动处理已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)toggleAutoAIFish:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoAIFish = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoAIFish"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"AI摸鱼 · 功能已%@", sender.on ? @"开启" : @"关闭"]]; }
 - (void)toggleAutoFarmTasks:(UISwitch *)sender { AntForestManager.sharedInstance.enableAutoFarmTasks = sender.on; [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:@"enableAutoFarmTasks"]; [AntForestManager.sharedInstance recordStage:[NSString stringWithFormat:@"芭芭农场 · 做任务集肥料已%@", sender.on ? @"开启" : @"关闭"]]; }
@@ -1842,7 +1874,7 @@ static void installEarnEnergyCollector(id controller) {
 
     [self.view addSubview:grabber];
     UILabel *versionLabel = [[UILabel alloc] init];
-    versionLabel.text = @"当前版本：v3.2.8 正式版";
+    versionLabel.text = @"当前版本：v3.2.9 正式版";
     versionLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
     versionLabel.textColor = [UIColor systemGray2Color];
     versionLabel.textAlignment = NSTextAlignmentCenter;
@@ -2403,8 +2435,10 @@ static void initializeManager(void) {
     manager.enableAutoRain = [defaults objectForKey:@"enableAutoRain"] ? [defaults boolForKey:@"enableAutoRain"] : manager.enableAutoCollect;
     manager.enableAutoEarn = [defaults objectForKey:@"enableAutoEarn"] ? [defaults boolForKey:@"enableAutoEarn"] : YES;
     manager.enableAutoRevive = [defaults objectForKey:@"enableAutoRevive"] ? [defaults boolForKey:@"enableAutoRevive"] : YES;
-    manager.enableCleanOcean = [defaults objectForKey:@"enableCleanOcean"] ? [defaults boolForKey:@"enableCleanOcean"] : YES;
-    manager.enableAutoOceanTasks = [defaults objectForKey:@"enableAutoOceanTasks"] ? [defaults boolForKey:@"enableAutoOceanTasks"] : YES;
+    // 神奇海洋这两项走的是绕过 H5 的静默 RPC，服务端风控命中率高（会弹“访问被拒绝，请检查是否使用了代理软件或 VPN”），
+    // 默认改为关闭，需要的用户在控制板里手动开启。
+    manager.enableCleanOcean = [defaults objectForKey:@"enableCleanOcean"] ? [defaults boolForKey:@"enableCleanOcean"] : NO;
+    manager.enableAutoOceanTasks = [defaults objectForKey:@"enableAutoOceanTasks"] ? [defaults boolForKey:@"enableAutoOceanTasks"] : NO;
     manager.enableAutoRewardTasks = [defaults objectForKey:@"enableAutoRewardTasks"] ? [defaults boolForKey:@"enableAutoRewardTasks"] : YES;
     manager.rewardTaskStartTime = [defaults stringForKey:@"rewardTaskStartTime"] ?: @"07:00";
     manager.enableAutoAIFish = [defaults objectForKey:@"enableAutoAIFish"] ? [defaults boolForKey:@"enableAutoAIFish"] : YES;
@@ -2428,6 +2462,9 @@ static void initializeManager(void) {
     };
     probeAndRestoreForestBridge();
     [manager recordStage:[NSString stringWithFormat:@"诊断 · 初始化：自动=%d，循环=%d", manager.enableAutoCollect, manager.enableBackgroundLoop]];
+    if ([manager isRiskGuarded]) {
+        [manager recordStage:[NSString stringWithFormat:@"🛡️ 风控保护 · 仍处于冷却期（%@），期间不发送任何静默 RPC", [manager riskGuardStatusText]]];
+    }
     if (manager.enableAutoCollect && manager.enableBackgroundLoop) [manager startAutoCollectTimerWithInterval:manager.collectInterval];
     if (manager.enableAutoCollect) [manager startScheduledCollectTimer];
     if (manager.enableAutoWater) [manager startScheduledWaterTimer];

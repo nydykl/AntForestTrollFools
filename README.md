@@ -38,7 +38,20 @@
 - 收取日志：最新记录显示在顶部；保留开关状态、本轮扫描开始/结束、浇水赠能、好友浇水和成功收取结果，并区分自己与好友能量。
 - 能量统计：今日显示 g；累计满 1,000 g 后按两位小数换算为 kg；收取成功回包会去重计入统计。
 
-> v3.2.8 正式版：iOS 15 及以上请使用 [`AntForestPort-v3.2.8.dylib`](build/AntForestPort-v3.2.8.dylib)；iOS 14 请使用独立兼容包 [`AntForestPort-v3.2.8-iOS14.dylib`](build/AntForestPort-v3.2.8-iOS14.dylib)。全面修复每日零点面板“今日克数”统计自动归零，强化早间 07:00~07:30 黄金时段等待气泡到点毫秒级蹲守秒收与保护罩好友智能跳过加速，完美兼容钻石/铂金等全段位 PK 榜无限下滑翻页，同时保持 1v1 能量挑战与好友过期能量复活（`+5g`）稳定运行。产物均为 `arm64 + arm64e` 通用 dylib。
+> v3.2.9 正式版：iOS 15 及以上请使用 [`AntForestPort-v3.2.9.dylib`](build/AntForestPort-v3.2.9.dylib)；iOS 14 请使用独立兼容包 [`AntForestPort-v3.2.9-iOS14.dylib`](build/AntForestPort-v3.2.9-iOS14.dylib)。针对 Issue #9（v3.2.7 起一进蚂蚁森林就弹“访问被拒绝，请检查是否使用了代理软件或 VPN”）做了根治性调整：神奇海洋清理 / 自动任务默认关闭，并新增服务端拦截后的静默 RPC 全量熔断。本次 Linux 交叉编译产物为 `arm64` 单架构 dylib（支付宝 App Store 版为 arm64，可正常注入）。
+
+## v3.2.9 更新说明（对应 Issue #9）
+
+- **🛡️ 神奇海洋两项功能改为默认关闭**（`enableCleanOcean` / `enableAutoOceanTasks`）：海洋清理走的是绕过 H5 的静默 RPC（`alipay.antocean.ocean.h5.cleanOcean` / `cleanFriendOcean`），后台分钟级循环 + 遍历好友批量清理 + 不带页面 token，服务端判定“非官方客户端”的概率极高，是这轮“访问被拒绝，请检查是否使用了代理软件或 VPN”拦截的主要来源。需要的用户在「功能设置 → 神奇海洋」里手动开启，默认不再自动跑。
+- **🚧 新增风控保护（静默 RPC 熔断）**：新增 `isRiskGuarded` / `triggerRiskGuardWithReason:`。回包出现 `ACCESS_DENIED` / `FORBIDDEN` / `SECURITY_RISK`，或 memo 中带“访问被拒绝 / 拒绝 / 代理 / VPN / 风控”时立即触发 6 小时冷却：
+  - `safeFlushBridge:message:url:` 统一收口，冷却期内所有 `af_silent_*`（好友气泡、排行榜、找能量、海洋）请求一律不发；
+  - 神奇海洋自动清理 / 自动任务自动关闭，等用户冷却结束后手动重新开启；
+  - 冷却期内开关置灰拦截，并弹出说明，避免“开了又立刻撞墙”把临时风控拖成长时间限制；
+  - 控制面板顶部与日志里都会显示“风控保护中，约剩 N 分钟”，重启支付宝后依然有效（状态持久化在 `NSUserDefaults`）。
+- **🔍 拦截文案识别补全**：不再只匹配海洋回包，任何静默 RPC 回包命中拦截特征都会熔断，避免其它分组（`af_silent_friend_` / `af_silent_rank_` / `af_silent_takelook_`）继续把账号往深里带。
+- 🏷️ 控制板版本号更新为 `当前版本：v3.2.9 正式版`。
+
+> 如果关掉海洋 + 升级到 v3.2.9 后仍然弹窗，说明账号层面已经被标记，跟插件无关：先卸载插件静置一段时间（建议 24 小时以上）再看，不要反复重试。
 
 ## v3.2.8 正式版更新说明
 

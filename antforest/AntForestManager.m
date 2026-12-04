@@ -1822,6 +1822,17 @@ static inline BOOL isStrictPkOperationName(NSString *opType) {
 
 - (void)safeFlushBridge:(id)bridge message:(NSString *)msg url:(NSString *)url {
     if (!bridge || !msg.length) return;
+    // 风控保护期内，静默 RPC（af_silent_friend_ / af_silent_rank_ / af_silent_takelook_ 等）一律不发，
+    // 避免账号在被服务端标记期间持续触发拦截，把临时风控升级成长期限制。
+    if ([msg containsString:@"af_silent_"] && [self isRiskGuarded]) {
+        static NSTimeInterval sLastRiskSkipLogTime = 0;
+        NSTimeInterval nowTs = [[NSDate date] timeIntervalSince1970];
+        if (nowTs - sLastRiskSkipLogTime > 600.0) {
+            sLastRiskSkipLogTime = nowTs;
+            [self recordStage:[NSString stringWithFormat:@"🛡️ 风控保护 · 已拦截静默 RPC 请求（%@）", [self riskGuardStatusText]]];
+        }
+        return;
+    }
     if ([NSThread isMainThread]) {
         if ([bridge respondsToSelector:@selector(_doFlushMessageQueue:url:)]) {
             [bridge _doFlushMessageQueue:msg url:url];
@@ -1944,7 +1955,62 @@ static NSTimeInterval lastMyBubblesQueryTime = 0;
 static NSInteger myOceanCleanCount = 0;
 static NSMutableDictionary *friendOceanCleanCounts = nil;
 
+// ----------------------------------------------------
+// 风控保护（服务端拦截后自动熔断所有静默 RPC）
+// 背景：神奇海洋的海洋清理走的是绕过 H5 的静默 RPC（分钟级、遍历好友批量清理），
+// 服务端会直接返回“访问被拒绝，请检查是否使用了代理软件或 VPN”并把账号标记一段时间。
+// 这里在检测到拦截后立即停工冷却，避免继续硬刷导致标记升级。
+// ----------------------------------------------------
+#define AFRiskGuardCooldownSeconds (6 * 3600.0)
+static NSString * const AFRiskGuardUntilKey  = @"afRiskGuardUntil";
+static NSString * const AFRiskGuardReasonKey = @"afRiskGuardReason";
+static NSString * const AFRiskGuardHitCountKey = @"afRiskGuardHitCount";
+
+-(BOOL)isRiskGuarded {
+    NSTimeInterval until = self.riskBlockedUntil;
+    if (until <= 0) {
+        until = [NSUserDefaults.standardUserDefaults doubleForKey:AFRiskGuardUntilKey];
+        self.riskBlockedUntil = until;
+    }
+    if (until <= 0) return NO;
+    if ([[NSDate date] timeIntervalSince1970] >= until) {
+        self.riskBlockedUntil = 0;
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:AFRiskGuardUntilKey];
+        return NO;
+    }
+    return YES;
+}
+
+-(NSString *)riskGuardStatusText {
+    if (![self isRiskGuarded]) return @"当前未触发风控保护";
+    NSTimeInterval left = self.riskBlockedUntil - [[NSDate date] timeIntervalSince1970];
+    NSInteger minutes = (NSInteger)MAX(1, (NSInteger)(left / 60.0));
+    NSString *reason = [NSUserDefaults.standardUserDefaults stringForKey:AFRiskGuardReasonKey] ?: @"服务端拦截";
+    return [NSString stringWithFormat:@"风控保护中（%@），约剩 %ld 分钟", reason, (long)minutes];
+}
+
+-(void)triggerRiskGuardWithReason:(NSString *)reason {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSTimeInterval until = now + AFRiskGuardCooldownSeconds;
+    self.riskBlockedUntil = until;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setDouble:until forKey:AFRiskGuardUntilKey];
+    [defaults setObject:(reason.length ? reason : @"访问被拒绝") forKey:AFRiskGuardReasonKey];
+    [defaults setDouble:now forKey:@"afRiskGuardTriggeredAt"];
+    [defaults setInteger:([defaults integerForKey:AFRiskGuardHitCountKey] + 1) forKey:AFRiskGuardHitCountKey];
+    // 熔断期间最容易触发拦截的两项先自动关掉，需要用户手动重新开启
+    self.enableCleanOcean = NO;
+    self.enableAutoOceanTasks = NO;
+    [defaults setBool:NO forKey:@"enableCleanOcean"];
+    [defaults setBool:NO forKey:@"enableAutoOceanTasks"];
+    [defaults setBool:YES forKey:@"oceanLimitReachedToday"];
+    self.isScanRunning = NO;
+    [self oceanStopWithReason:@"风控保护"];
+    [self recordStage:[NSString stringWithFormat:@"🛡️ 风控保护 · 检测到服务端拦截（%@），已暂停全部静默 RPC %ld 小时；神奇海洋自动清理/自动任务已自动关闭，请勿立即重试", reason.length ? reason : @"访问被拒绝", (long)(AFRiskGuardCooldownSeconds / 3600.0)]];
+}
+
 -(void)cleanMyOceanThoroughly {
+    if ([self isRiskGuarded]) return;
     if (!isWithinTaskActiveHours()) return;
     if (!self.enableCleanOcean || (!self.jsBridge && !self.oceanBridge)) return;
     myOceanCleanCount = 0;
@@ -1953,6 +2019,7 @@ static NSMutableDictionary *friendOceanCleanCounts = nil;
 
 //清理自己的海域
 -(void)cleanMyOcean{
+    if ([self isRiskGuarded]) return;
     if (!isWithinTaskActiveHours()) return;
     if (!self.myUserId.length) return;
     self.lastCleanedOceanUserId = self.myUserId;
@@ -1973,6 +2040,7 @@ static NSMutableDictionary *friendOceanCleanCounts = nil;
 
 //清理朋友的海域
 -(void)cleanFriendsOcean:(NSString*)uid{
+    if ([self isRiskGuarded]) return;
     if (!isWithinTaskActiveHours()) return;
     if (!uid.length) return;
     self.lastCleanedOceanUserId = uid;
@@ -1994,6 +2062,7 @@ static NSMutableDictionary *friendOceanCleanCounts = nil;
 }
 
 -(void)queryOceanFriendList {
+    if ([self isRiskGuarded]) return;
     if (!isWithinTaskActiveHours()) {
         static NSTimeInterval sLastSilentOceanLog = 0;
         NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
@@ -2874,6 +2943,7 @@ static BOOL isSafeFarmTask(NSString *taskType, NSString *title) {
 }
 
 -(void)queryOceanTaskListWithForce:(BOOL)force {
+    if ([self isRiskGuarded]) return;
     if (!isWithinTaskActiveHours()) return;
     if (!self.enableAutoOceanTasks) return;
     if (!self.oceanBridge || self.oceanBridge == self.jsBridge) return;
@@ -7596,9 +7666,16 @@ static BOOL oceanPlanLoggedThisRound = NO;
             BOOL isOceanCleanOp = [dict[@"methodName"] isEqualToString:@"cleanFriendsOcean"] || [dict[@"operationType"] containsString:@"cleanFriendOcean"] || [dict[@"methodName"] isEqualToString:@"cleanOcean"] || [dict[@"operationType"] containsString:@"cleanOcean"] || [opType containsString:@"cleanFriendOcean"] || [opType containsString:@"cleanOcean"];
             BOOL isOceanCleanResp = isOceanSilentResp || isOceanCleanOp || resData[@"cleanRewardVOS"] || resData[@"canClearFriendSeaToday"];
             
-            if (isOceanCleanResp && ([resultCode isEqualToString:@"LIMIT_EXCEEDED"] || [resultCode isEqualToString:@"ACCESS_DENIED"] || [resultCode isEqualToString:@"FORBIDDEN"] || [memo containsString:@"拒绝"] || [memo containsString:@"代理"] || [memo containsString:@"风控"])) {
-                [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"oceanLimitReachedToday"];
-                [self recordStage:@"神奇海洋：收到服务端安全风险拦截，已自动熔断暂停本日清理（保护账号安全）"];
+            // 统一识别服务端拦截：支付宝弹“访问被拒绝，请检查是否使用了代理软件或 VPN”时，
+            // 对应回包通常是 ACCESS_DENIED / FORBIDDEN，或 memo 里带“拒绝 / 代理 / VPN / 风控”。
+            // 命中后不再区分业务来源，直接熔断全部静默 RPC 并冷却，避免继续硬刷把账号标记升级。
+            BOOL isDenyCode = [resultCode isEqualToString:@"ACCESS_DENIED"] || [resultCode isEqualToString:@"FORBIDDEN"] || [resultCode isEqualToString:@"SECURITY_RISK"];
+            BOOL isDenyMemo = [memo containsString:@"访问被拒绝"] || [memo containsString:@"拒绝"] || [memo containsString:@"代理"] || [memo containsString:@"VPN"] || [memo containsString:@"vpn"] || [memo containsString:@"风控"];
+            BOOL isDenyReply = isDenyCode || isDenyMemo;
+            if (isDenyReply) {
+                if (isOceanCleanResp) [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"oceanLimitReachedToday"];
+                [self triggerRiskGuardWithReason:(memo.length ? memo : (resultCode.length ? resultCode : @"访问被拒绝"))];
+                return;
             }
             
             BOOL isOceanLimit = isOceanCleanResp && ([resultCode isEqualToString:@"CLEAN_TIMES_EXCEED"] || [resultCode isEqualToString:@"USER_CLEAN_TIRED"] || [resultCode isEqualToString:@"HELP_CLEAN_LIMIT"] || [resDesc containsString:@"已达20次"] || ([resDesc containsString:@"上限"] && [opType containsString:@"antocean"]));
