@@ -54,8 +54,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) NSArray<NSString *> *waterFriendIds;
 @property (nonatomic, strong) NSArray<NSString *> *waterScheduledTimes;
 
-@property (assign, nonatomic) BOOL enableCleanOcean; // 神奇海洋自动清理海域与找拼图
-@property (assign, nonatomic) BOOL enableAutoOceanTasks; // 神奇海洋自动做任务与领拼图
+@property (assign, nonatomic) BOOL enableCleanOcean; // 神奇海洋自动清理海域与找拼图（默认关闭）
+@property (assign, nonatomic) BOOL enableAutoOceanTasks; // 神奇海洋自动做任务与领拼图（默认关闭）
+// 风控保护：服务端返回“访问被拒绝 / 代理软件 / VPN / 风控”拦截后，自动熔断全部静默 RPC
+@property (assign, nonatomic) NSTimeInterval riskBlockedUntil; // Unix 时间戳，0 表示未熔断
+-(BOOL)isRiskGuarded;
+-(void)triggerRiskGuardWithReason:(NSString *)reason;
+-(NSString *)riskGuardStatusText;
 @property (nonatomic, weak) id oceanBridge; // 神奇海洋 H5 Bridge
 @property (nonatomic, copy) NSString *oceanH5Url; // 神奇海洋当前 URL
 @property (nonatomic, weak) id aiFishBridge; // AI摸鱼 H5 Bridge
